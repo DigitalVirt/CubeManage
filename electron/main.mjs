@@ -4,11 +4,13 @@
  * 窗口加载这个本机地址。服务只监听本机，外部访问不到；平台地址、账号仍只在登录页填写。
  * 有新版本时弹窗提示（见 updater.mjs）；macOS 在应用菜单、Windows 在页面右上角个人菜单里可以手动“检查更新”。
  */
-import {app,BrowserWindow,shell,Menu,ipcMain,safeStorage} from 'electron';
+import {app,BrowserWindow,shell,Menu,ipcMain,safeStorage,screen} from 'electron';
 import path from 'node:path';
 import {createApp} from '../server/index.mjs';
 import {checkForUpdates,scheduleUpdateChecks} from './updater.mjs';
 import {createCredentialStore} from './credentials.mjs';
+import {windowChrome,bindHistoryGestures} from './window-chrome.mjs';
+import {loadWindowState,restoreBounds,trackWindowState} from './window-state.mjs';
 
 app.setName('CubeManage');
 const PREFERRED_PORT=47080; // 固定端口让浏览器存储（筛选、网站名称缓存）跨次启动保留；被占用时改用随机端口
@@ -18,9 +20,14 @@ function listen(port){return new Promise((resolve,reject)=>{const s=createApp().
 async function startServer(){try{server=await listen(PREFERRED_PORT);}catch{server=await listen(0);}origin=`http://127.0.0.1:${server.address().port}`;}
 
 function createWindow(){
- win=new BrowserWindow({width:1440,height:900,minWidth:1024,minHeight:680,show:false,backgroundColor:'#f6f6f6',title:'CubeManage',
+ // 窗口位置和大小沿用上次关闭时的（window-state.mjs）；上次的位置不在现有显示器上时按上次大小居中
+ const stateFile=path.join(app.getPath('userData'),'window-state.json'),saved=loadWindowState(stateFile);
+ const bounds=restoreBounds(saved,[screen.getPrimaryDisplay(),...screen.getAllDisplays()].map(d=>d.workArea),{width:1440,height:900,minWidth:1024,minHeight:680});
+ win=new BrowserWindow({...bounds,minWidth:1024,minHeight:680,show:false,backgroundColor:'#f6f6f6',title:'CubeManage',...windowChrome(),
   webPreferences:{contextIsolation:true,nodeIntegration:false,sandbox:true,spellcheck:false,preload:path.join(import.meta.dirname,'preload.cjs')}});
- win.once('ready-to-show',()=>win.show());
+ win.once('ready-to-show',()=>{if(saved?.maximized)win.maximize();if(saved?.fullscreen)win.setFullScreen(true);win.show();});
+ trackWindowState(stateFile,win);
+ bindHistoryGestures(win);
  // 本机页面之内正常导航；其他链接（平台网页终端、外部文档等）用系统浏览器打开
  win.webContents.setWindowOpenHandler(({url})=>{if(/^https?:\/\//i.test(url)&&!url.startsWith(origin))shell.openExternal(url);return {action:'deny'};});
  win.webContents.on('will-navigate',(e,url)=>{if(!url.startsWith(origin)){e.preventDefault();if(/^https?:\/\//i.test(url))shell.openExternal(url);}});

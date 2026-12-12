@@ -1562,3 +1562,22 @@ tr:hover .ip-copy.button,.ip-copy.button:focus-visible,.ip-copy.is-done.button{o
 .inst-hero .inst-os img{width:2.75rem;height:2.75rem}
 .inst-hero .inst-pills{gap:.375rem 1.25rem}
 .inst-hero .inst-pill{background:none;border:0;padding:0;height:1.75rem}
+
+/* 桌面客户端：系统标题栏换成页面自己的标题栏（electron/window-chrome.mjs、components/TitleBar.tsx），单独一行、和深蓝页头同色连成一体。
+   标题栏固定在最上面不随页面滚动，页面在下面的 .desktop-scroll 里滚动；整页高度扣掉标题栏。 */
+html.is-desktop{--titlebar-h:38px}
+html.is-desktop,html.is-desktop body,html.is-desktop #root{height:100%;overflow:hidden}
+html.is-desktop #root{display:flex;flex-direction:column}
+.desktop-scroll{flex:1;min-height:0;overflow:auto}
+html.is-desktop .login-page,html.is-desktop .app-shell{min-height:calc(100svh - var(--titlebar-h))}
+html.is-desktop .workspace-main{min-height:calc(100svh - 4.75rem - var(--titlebar-h))}
+.desktop-titlebar{position:relative;flex:none;height:var(--titlebar-h);display:flex;align-items:center;padding:0 .5rem;background:#102442;color:#c6d5ec;-webkit-app-region:drag;-webkit-user-select:none;user-select:none}
+html.desktop-darwin .desktop-titlebar{padding-left:84px}
+html.is-desktop:not(.desktop-darwin) .desktop-titlebar{padding-right:calc(100vw - env(titlebar-area-x,0px) - env(titlebar-area-width,100vw) + .5rem)}
+.titlebar-controls{position:relative;z-index:1;display:flex;align-items:center;gap:.125rem;-webkit-app-region:no-drag}
+.titlebar-controls .button{width:1.75rem;min-width:1.75rem;height:1.75rem;border-radius:.375rem;--button-bg:transparent;--button-bg-hover:#1c3558;--button-bg-pressed:#24436b;--button-fg:#c6d5ec;color:#c6d5ec}
+.titlebar-controls .button:hover{background:#1c3558;color:#fff}
+.titlebar-controls .button[data-disabled="true"],.titlebar-controls .button:disabled{opacity:1;color:rgb(198 213 236 / .3);background:transparent}
+.titlebar-title{position:absolute;inset:0 12rem;display:flex;align-items:center;justify-content:center;font-size:.8125rem;font-weight:500;color:#dbe6f5;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.titlebar-title span{overflow:hidden;text-overflow:ellipsis}
+.titlebar-kbd{margin-left:.5rem;padding:0 .3rem;border-radius:.25rem;background:rgb(255 255 255 / .14);font:inherit;font-size:.75rem;opacity:.85}

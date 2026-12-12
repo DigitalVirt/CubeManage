@@ -11,6 +11,8 @@ const json=(value,status=200)=>new Response(JSON.stringify(value),{status,header
 // Every batch operation must reach the endpoint the platform documents (v1 API doc), with that method and body.
 test('批量操作：真实代理按文档调用平台接口、汇总结果',async t=>{
  let nodeShape='doc';
+ // 替换 IP 的失败注入：add = 第一次 PUT（加新 IP），main = 设置主 IP，remove = 第二次 PUT（删旧 IP）。
+ let replaceFail=null;const putCount={};
  const dir=await mkdtemp(path.join(os.tmpdir(),'cubemanage-batch-'));const auditFile=path.join(dir,'audit.jsonl');const calls=[];
  const app=createApp({auditFile,clientFactory:config=>new CubeClient(config,{transport:async(url,options)=>{
   const route=url.pathname.replace(/^\/admin\/v1\//,'');calls.push({route,method:options.method,body:options.body?new URLSearchParams(options.body):null,query:url.searchParams});
@@ -34,6 +36,8 @@ test('批量操作：真实代理按文档调用平台接口、汇总结果',asy
   if(route==='bws/70/change_ip_option')return json({data:[{id:1,ip_name:'段 A',ip:[{id:71,ip:'203.0.113.7',ip_type:'normal',checked:true},{id:72,ip:'203.0.113.8',ip_type:'normal',checked:true},{id:75,ip:'192.0.2.75',ip_type:'elastic',checked:true},...free]},{id:2,ip_name:'段 B',ip:[{id:901,ip:'198.51.100.201',ip_type:'normal',checked:false}]}],selected_ip:[71,72,75]});
   if(route==='bws/90/change_ip_option')return json({data:[{id:1,ip_name:'段 A',ip:[{id:91,ip:'203.0.113.9',ip_type:'normal',checked:true},...free]},{id:2,ip_name:'段 B',ip:[{id:901,ip:'198.51.100.201',ip_type:'normal',checked:false}]}],selected_ip:[91]});
   if(route==='bws/40/change_ip_option')return json({data:[{id:1,ip_name:'段 A',ip:free}]});
+  if(options.method==='PUT'&&route.endsWith('/bw_group_ip')){putCount[route]=(putCount[route]||0)+1;if(replaceFail==='add'&&putCount[route]===1||replaceFail==='remove'&&putCount[route]===2)return json({error:'IP错误'});}
+  if(replaceFail==='main'&&route.endsWith('/mainip'))return json({error:'主IP错误'});
   if(route==='ipSegment/by_ip_group')return json({data:[{id:2,name:'B 组',ip_segment:[{id:2,name:'段 B'}]}]});
   return json({num:2,taskid:5});
  }})});
@@ -70,20 +74,35 @@ test('批量操作：真实代理按文档调用平台接口、汇总结果',asy
  r=await batch('migrate',{node:3,assign_ip:true,exclude_ip:[801,802]},[9]);assert.deepEqual(arr(r.calls.find(c=>c.method==='POST').body,'ip'),['803']);assert.deepEqual(r.body.results[0].ip,[803]);
  r=await batch('rules',{advanced_bw:4});assert.equal(r.calls[0].method+' '+r.calls[0].route,'PUT clouds/advanced_rule');assert.equal(r.calls[0].body.get('advanced_bw'),'4');assert.equal(r.calls[0].body.get('advanced_cpu'),null);
  r=await batch('ipv6',{num:2});assert.equal(r.calls[0].method+' '+r.calls[0].route,'POST clouds/ipv6');assert.deepEqual(arr(r.calls[0].body,'ids'),['7','9']);assert.deepEqual(r.body.ipv6.map(x=>x.ipv6[0]),['2001:db8::7','2001:db8::9']);
- // 替换 IP：逐台调用按带宽组修改IP地址（不用平台批量替换接口），ip 为最终 IP：弹性 IP 保留 + 同样数量的新普通 IP，各台不重复；
- // 原主 IP 被换掉时设置主 IP 为第一个新 IP，主 IP 不在这个组里时不动。
- r=await batch('replace_ip',{});{const puts=r.calls.filter(c=>c.method==='PUT');
-  assert.ok(!r.calls.some(c=>c.route==='clouds/ip/change'),'不调用批量替换接口');
-  assert.deepEqual(puts.map(c=>[c.route,c.body.get('bw_group'),arr(c.body,'ip')]),[['clouds/7/bw_group_ip','70',['75','801','802']],['clouds/9/bw_group_ip','90',['803']]]);
-  assert.deepEqual(r.calls.filter(c=>c.route.endsWith('/mainip')).map(c=>[c.route,c.body.get('ip'),c.body.get('version')]),[['clouds/7/mainip','801','v4']]);
-  assert.equal(r.body.success,2);assert.deepEqual(r.body.replaced,[{id:7,ips:['198.51.100.1','198.51.100.2']},{id:9,ips:['198.51.100.3']}]);assert.deepEqual(r.body.results[0].ip,[801,802]);}
+ // 替换 IP：逐台调用按带宽组修改IP地址（不用平台批量替换接口），分三步：先加新 IP（现有 IP + 新 IP），原主 IP 要换掉时设置主 IP，
+ // 再删旧 IP（弹性 IP 保留 + 新 IP）；数量与现在相同，各台不重复；主 IP 不在这个组里时不动。
+ const replaceCalls=calls=>calls.filter(c=>c.method!=='GET').map(c=>c.route.endsWith('/mainip')?[c.route,c.body.get('ip')]:[c.route,arr(c.body,'ip')]);
+ const clearPuts=()=>{for(const k in putCount)delete putCount[k];};
+ clearPuts();r=await batch('replace_ip',{});
+ assert.ok(!r.calls.some(c=>c.route==='clouds/ip/change'),'不调用批量替换接口');
+ assert.ok(r.calls.filter(c=>c.method==='PUT').every(c=>c.body.get('bw_group')===(c.route.startsWith('clouds/7')?'70':'90')));
+ assert.deepEqual(replaceCalls(r.calls),[
+  ['clouds/7/bw_group_ip',['71','72','75','801','802']],['clouds/7/mainip','801'],['clouds/7/bw_group_ip',['75','801','802']],
+  ['clouds/9/bw_group_ip',['91','803']],['clouds/9/bw_group_ip',['803']]]);
+ assert.equal(r.calls.find(c=>c.route.endsWith('/mainip')).body.get('version'),'v4');
+ assert.equal(r.body.success,2);assert.deepEqual(r.body.replaced,[{id:7,ips:['198.51.100.1','198.51.100.2']},{id:9,ips:['198.51.100.3']}]);assert.deepEqual(r.body.results[0].ip,[801,802]);
  // 指定数量和 IP 分组：只从该分组的 IP 段挑；不够的那台失败，其他照常。
- r=await batch('replace_ip',{num:1,ip_group:2});assert.deepEqual(r.calls.filter(c=>c.method==='PUT').map(c=>[c.route,arr(c.body,'ip')]),[['clouds/7/bw_group_ip',['75','901']]]);
+ clearPuts();r=await batch('replace_ip',{num:1,ip_group:2});assert.deepEqual(replaceCalls(r.calls).filter(c=>c[0].endsWith('bw_group_ip')),[['clouds/7/bw_group_ip',['71','72','75','901']],['clouds/7/bw_group_ip',['75','901']]]);
  assert.equal(r.body.failed,1);assert.match(r.body.results.find(x=>x.id===9).error,/空闲 IP 不足（需要 1 个，剩余 0 个）/);
  // 逐台提交时（弹窗进度）已分给前面实例的 IP 通过 exclude_ip 排除。
- r=await batch('replace_ip',{exclude_ip:[801]},[9]);assert.deepEqual(arr(r.calls.find(c=>c.method==='PUT').body,'ip'),['802']);
+ clearPuts();r=await batch('replace_ip',{exclude_ip:[801]},[9]);assert.deepEqual(replaceCalls(r.calls),[['clouds/9/bw_group_ip',['91','802']],['clouds/9/bw_group_ip',['802']]]);
  // 读不到组里现有的 IP 时不提交（否则会回收原有 IP）。
  r=await batch('replace_ip',{},[4]);assert.equal(r.calls.filter(c=>c.method==='PUT').length,0);assert.match(r.body.results[0].error,/读不到/);
+ // 加新 IP 失败：实例不变，不再设主 IP、不删旧 IP，原因原样带上。
+ clearPuts();replaceFail='add';r=await batch('replace_ip',{},[7]);assert.equal(r.calls.filter(c=>c.method!=='GET').length,1);
+ assert.equal(r.body.failed,1);assert.equal(r.body.results[0].error,'添加新 IP 失败，实例未改动：IP错误');assert.equal(r.body.replaced.length,0);
+ // 设置主 IP 失败：新 IP 已加上，旧 IP 不删（否则会删掉主 IP）。
+ clearPuts();replaceFail='main';r=await batch('replace_ip',{},[7]);assert.deepEqual(replaceCalls(r.calls).map(c=>c[0]),['clouds/7/bw_group_ip','clouds/7/mainip']);
+ assert.equal(r.body.failed,1);assert.match(r.body.results[0].error,/^新 IP 已加上，但设置主 IP 失败，旧 IP 未删除：主IP错误/);assert.deepEqual(r.body.replaced,[{id:7,ips:['198.51.100.1','198.51.100.2']}]);
+ // 删旧 IP 失败：新 IP 已加上并设为主 IP，结果里说明旧 IP 还在。
+ clearPuts();replaceFail='remove';r=await batch('replace_ip',{},[7]);assert.equal(r.calls.filter(c=>c.method==='PUT').length,2);
+ assert.match(r.body.results[0].error,/^新 IP 已加上并设为主 IP，但删除旧 IP 失败：IP错误/);
+ replaceFail=null;
  assert.equal((await batch('replace_ip',{num:0})).status,400);
  r=await batch('settings',{queues:4});assert.deepEqual(r.calls.map(c=>c.method+' '+c.route),['PUT clouds/7','PUT clouds/9'],'网卡多队列逐台修改');assert.equal(r.calls[0].body.get('queues'),'4');assert.equal([...r.calls[0].body.keys()].join(),'queues');
  r=await batch('settings',{in_bw:100,queues:2});assert.deepEqual(r.calls.map(c=>c.method+' '+c.route),['PUT clouds','PUT clouds/7','PUT clouds/9']);assert.equal(r.calls[0].body.get('queues'),null,'批量接口不带 queues');

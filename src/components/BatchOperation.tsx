@@ -27,7 +27,7 @@ export const batchActions:{id:string;title:string;tone:Tone;note:string}[]=[
  {id:'reinstall',title:'重装',tone:'danger',note:'系统盘将被重新安装，系统盘上的数据会全部丢失。'},
  {id:'rules',title:'规则应用',tone:'normal',note:'为实例应用智能带宽或智能 CPU 规则。'},
  {id:'ipv6',title:'添加IPV6',tone:'normal',note:'为每台实例添加指定数量的 IPv6 地址。'},
- {id:'replace_ip',title:'替换IP',tone:'danger',note:'逐台更换实例默认 IP 组里的普通 IPv4：从空闲 IP 中分配新 IP，原 IP 释放，弹性 IP 保留；主 IP 被换掉时改用第一个新 IP。依赖原 IP 的服务会中断。'},
+ {id:'replace_ip',title:'替换IP',tone:'danger',note:'逐台更换实例默认 IP 组里的普通 IPv4：先加上空闲的新 IP，主 IP 改用第一个新 IP，再释放原 IP；弹性 IP 保留。某一步失败会停在那一步并说明。依赖原 IP 的服务会中断。'},
  {id:'rebuild',title:'一键重建实例',tone:'danger',note:'按原配置重建实例，现有数据会全部丢失。'}
 ];
 

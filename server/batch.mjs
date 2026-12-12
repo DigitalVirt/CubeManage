@@ -67,8 +67,11 @@ const dataOf=r=>r?.data&&!Array.isArray(r.data)&&r.id==null?r.data:r||{};
  * 为一台实例更换默认 IP 组（第一个网卡）里的普通 IPv4，弹性 IP 保留：
  * 1. 实例详情（GET v1/clouds/:id）→ 默认限速组、组里的 IP 和主 IP；
  * 2. 带宽组修改IP可选列表（GET v1/bws/:gid/change_ip_option）→ 组里现有的 IP（checked / selected_ip）和空闲普通 IP；
- * 3. 按带宽组修改IP地址（PUT v1/clouds/:id/bw_group_ip）：ip = 保留的弹性 IP + 新挑的普通 IP（修改后的最终 IP）；
- * 4. 原主 IP 被换掉时再读一次详情，主 IP 不是新 IP 之一就设置主IP（POST v1/clouds/:id/mainip）为第一个新 IP。
+ * 3. 先加新 IP：按带宽组修改IP地址（PUT v1/clouds/:id/bw_group_ip），ip = 现有全部 IP + 新挑的普通 IP；
+ * 4. 原主 IP 要被换掉时，设置主IP（POST v1/clouds/:id/mainip）为第一个新 IP；
+ * 5. 再删旧 IP：同一接口，ip = 保留的弹性 IP + 新 IP。
+ * 一次请求换掉全部普通 IP（包括主 IP）时平台只回“IP错误”，所以分三步，主 IP 先换到新 IP 上再回收旧 IP；
+ * 哪一步失败就停在哪一步，结果里写明（加不上时实例不变；设主 IP 失败时旧 IP 不删）。
  * 新 IP 数量默认与现在的普通 IP 相同；segments 限定从哪些 IP 段挑；taken 是这一批里已分给其他实例的 IP，不重复分配。
  */
 async function replaceIp(client,id,{num,segments,taken}){
@@ -85,14 +88,17 @@ async function replaceIp(client,id,{num,segments,taken}){
  const free=all.filter(x=>!x.current&&!x.elastic&&!taken.has(x.id)&&(!segments||segments.has(x.seg)));
  if(free.length<count)throw new HttpError(409,`可换的空闲 IP 不足（需要 ${count} 个，剩余 ${free.length} 个）`);
  const picked=free.slice(0,count);
- const r=dataOf(await client.request('PUT',`clouds/${id}/bw_group_ip`,{body:{bw_group:gid,ip:[...keep,...picked].map(x=>x.id)}}));
+ const put=list=>client.request('PUT',`clouds/${id}/bw_group_ip`,{body:{bw_group:gid,ip:list.map(x=>x.id)}});
+ const step=async(label,fn)=>{try{return await fn();}catch(e){if(e?.status===401)throw e;const err=new HttpError(e?.status||502,label+e.message);err.partial=true;throw err;}};
+ let r;
+ try{r=dataOf(await put([...current,...picked]));}
+ catch(e){if(e?.status===401)throw e;throw new HttpError(e?.status||502,'添加新 IP 失败，实例未改动：'+e.message);}
  const out={ids:picked.map(x=>x.id),ips:picked.map(x=>x.ip),task:r?.taskid??r?.task_id};
  const main=String(info?.mainip??'');
- if(main&&old.some(x=>x.ip===main)){
-  try{const now=String(dataOf(await client.request('GET',`clouds/${id}`))?.mainip??'');
-   if(!out.ips.includes(now))await client.request('POST',`clouds/${id}/mainip`,{body:{ip:picked[0].id,version:'v4'}});}
-  catch(e){if(e?.status===401)throw e;out.warning='IP 已更换，但设置主 IP 失败：'+e.message;}
- }
+ try{
+  if(main&&old.some(x=>x.ip===main))await step('新 IP 已加上，但设置主 IP 失败，旧 IP 未删除：',()=>client.request('POST',`clouds/${id}/mainip`,{body:{ip:picked[0].id,version:'v4'}}));
+  if(old.length){const d=dataOf(await step('新 IP 已加上'+(main&&old.some(x=>x.ip===main)?'并设为主 IP':'')+'，但删除旧 IP 失败：',()=>put([...keep,...picked])));out.task=d?.taskid??d?.task_id??out.task;}
+ }catch(e){if(!e.partial)throw e;out.warning=e.message;}
  return out;
 }
 const listOf=(r,key)=>Array.isArray(r?.[key])?r[key]:Array.isArray(r?.data?.[key])?r.data[key]:[];
@@ -181,7 +187,7 @@ export function registerBatch(app,{asyncRoute}){
   if(op==='rules'){const body={};const bw=int(b.advanced_bw,'智能带宽规则',{min:1,optional:true}),cpu=int(b.advanced_cpu,'智能 CPU 规则',{min:1,optional:true});if(bw===undefined&&cpu===undefined)throw new HttpError(400,'请至少选择一条规则');if(bw!==undefined)body.advanced_bw=bw;if(cpu!==undefined)body.advanced_cpu=cpu;const {results}=await native('PUT','clouds/advanced_rule',part=>({id:part,...body}));return done(results);}
   if(op==='ipv6'){const num=int(b.num,'IPv6 数量',{min:1,max:1000});const {results,raw}=await native('POST','clouds/ipv6',part=>({ids:part,num}));const added=raw.flatMap(r=>listOf(r,'success_list')).map(x=>({id:Number(x.host_id),ipv6:x.added_ipv6||[]}));return done(results,{ipv6:added});}
   // 替换 IP：不用平台的批量替换实例IP（PUT v1/clouds/ip/change），逐台调用按带宽组修改IP地址（PUT v1/clouds/:id/bw_group_ip，
-  // 和实例详情的“更换 IP”同一个接口）：ip 传修改后的最终 IP，平台在一次请求里加上新 IP、回收旧 IP。见 replaceIp()。
+  // 和实例详情的“更换 IP”同一个接口）：先加新 IP，原主 IP 要换掉时把主 IP 设为新 IP，再回收旧 IP。见 replaceIp()。
   if(op==='replace_ip'){
    const num=int(b.num,'每台新 IP 数量',{min:1,max:256,optional:true}),group=int(b.ip_group,'IP 分组',{min:1,optional:true});
    const taken=new Set((Array.isArray(b.exclude_ip)?b.exclude_ip:[]).map(Number));
