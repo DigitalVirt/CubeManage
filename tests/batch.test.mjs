@@ -26,6 +26,15 @@ test('批量操作：真实代理按文档调用平台接口、汇总结果',asy
   if(route==='common/enable_migrate_node')return nodeShape==='doc'?json({area:[{id:1,name:'香港',node:[{id:3,name:'HK-1'}]}]}):nodeShape==='data'?json({data:[{id:1,name:'香港',node:{'3':{id:3,name:'HK-1'}}}]}):json({error:'无权访问'},403);
   if(route==='nodes')return json({data:[{id:5,name:'LA-1',status:1,area_name:'洛杉矶'},{id:6,name:'LA-2',status:0}],meta:{total:2,total_page:1}});
   if(route==='ip_groups/select')return json({data:[{id:2,name:'默认'}],meta:{total:1,total_page:1}});
+  // 替换 IP（逐台）：实例详情、带宽组可选 IP、按 IP 分组取 IP 段。
+  if(options.method==='GET'&&route==='clouds/7')return json({data:{id:7,mainip:'203.0.113.7',default_bw_group:{id:70,ip:[{id:71,ipaddress:'203.0.113.7'},{id:72,ipaddress:'203.0.113.8'}]}}});
+  if(options.method==='GET'&&route==='clouds/9')return json({data:{id:9,mainip:'2001:db8::1',default_bw_group:{id:90,ip:[{id:91,ipaddress:'203.0.113.9'}]}}});
+  if(options.method==='GET'&&route==='clouds/4')return json({data:{id:4,mainip:'203.0.113.4',default_bw_group:{id:40,ip:[]}}});
+  const free=[{id:801,ip:'198.51.100.1',ip_type:'normal',checked:false},{id:802,ip:'198.51.100.2',ip_type:'normal',checked:false},{id:803,ip:'198.51.100.3',ip_type:'normal',checked:false},{id:888,ip:'192.0.2.88',ip_type:'elastic',checked:false}];
+  if(route==='bws/70/change_ip_option')return json({data:[{id:1,ip_name:'段 A',ip:[{id:71,ip:'203.0.113.7',ip_type:'normal',checked:true},{id:72,ip:'203.0.113.8',ip_type:'normal',checked:true},{id:75,ip:'192.0.2.75',ip_type:'elastic',checked:true},...free]},{id:2,ip_name:'段 B',ip:[{id:901,ip:'198.51.100.201',ip_type:'normal',checked:false}]}],selected_ip:[71,72,75]});
+  if(route==='bws/90/change_ip_option')return json({data:[{id:1,ip_name:'段 A',ip:[{id:91,ip:'203.0.113.9',ip_type:'normal',checked:true},...free]},{id:2,ip_name:'段 B',ip:[{id:901,ip:'198.51.100.201',ip_type:'normal',checked:false}]}],selected_ip:[91]});
+  if(route==='bws/40/change_ip_option')return json({data:[{id:1,ip_name:'段 A',ip:free}]});
+  if(route==='ipSegment/by_ip_group')return json({data:[{id:2,name:'B 组',ip_segment:[{id:2,name:'段 B'}]}]});
   return json({num:2,taskid:5});
  }})});
  const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));t.after(async()=>{await new Promise(r=>server.close(r));await rm(dir,{recursive:true,force:true});});
@@ -61,7 +70,21 @@ test('批量操作：真实代理按文档调用平台接口、汇总结果',asy
  r=await batch('migrate',{node:3,assign_ip:true,exclude_ip:[801,802]},[9]);assert.deepEqual(arr(r.calls.find(c=>c.method==='POST').body,'ip'),['803']);assert.deepEqual(r.body.results[0].ip,[803]);
  r=await batch('rules',{advanced_bw:4});assert.equal(r.calls[0].method+' '+r.calls[0].route,'PUT clouds/advanced_rule');assert.equal(r.calls[0].body.get('advanced_bw'),'4');assert.equal(r.calls[0].body.get('advanced_cpu'),null);
  r=await batch('ipv6',{num:2});assert.equal(r.calls[0].method+' '+r.calls[0].route,'POST clouds/ipv6');assert.deepEqual(arr(r.calls[0].body,'ids'),['7','9']);assert.deepEqual(r.body.ipv6.map(x=>x.ipv6[0]),['2001:db8::7','2001:db8::9']);
- r=await batch('replace_ip',{num:1,ip_group:2});assert.equal(r.calls[0].method+' '+r.calls[0].route,'PUT clouds/ip/change');assert.equal(r.calls[0].body.get('ip_group'),'2');assert.equal(r.body.failed,1);assert.equal(r.body.results.find(x=>x.id===9).error,'IP 不足');
+ // 替换 IP：逐台调用按带宽组修改IP地址（不用平台批量替换接口），ip 为最终 IP：弹性 IP 保留 + 同样数量的新普通 IP，各台不重复；
+ // 原主 IP 被换掉时设置主 IP 为第一个新 IP，主 IP 不在这个组里时不动。
+ r=await batch('replace_ip',{});{const puts=r.calls.filter(c=>c.method==='PUT');
+  assert.ok(!r.calls.some(c=>c.route==='clouds/ip/change'),'不调用批量替换接口');
+  assert.deepEqual(puts.map(c=>[c.route,c.body.get('bw_group'),arr(c.body,'ip')]),[['clouds/7/bw_group_ip','70',['75','801','802']],['clouds/9/bw_group_ip','90',['803']]]);
+  assert.deepEqual(r.calls.filter(c=>c.route.endsWith('/mainip')).map(c=>[c.route,c.body.get('ip'),c.body.get('version')]),[['clouds/7/mainip','801','v4']]);
+  assert.equal(r.body.success,2);assert.deepEqual(r.body.replaced,[{id:7,ips:['198.51.100.1','198.51.100.2']},{id:9,ips:['198.51.100.3']}]);assert.deepEqual(r.body.results[0].ip,[801,802]);}
+ // 指定数量和 IP 分组：只从该分组的 IP 段挑；不够的那台失败，其他照常。
+ r=await batch('replace_ip',{num:1,ip_group:2});assert.deepEqual(r.calls.filter(c=>c.method==='PUT').map(c=>[c.route,arr(c.body,'ip')]),[['clouds/7/bw_group_ip',['75','901']]]);
+ assert.equal(r.body.failed,1);assert.match(r.body.results.find(x=>x.id===9).error,/空闲 IP 不足（需要 1 个，剩余 0 个）/);
+ // 逐台提交时（弹窗进度）已分给前面实例的 IP 通过 exclude_ip 排除。
+ r=await batch('replace_ip',{exclude_ip:[801]},[9]);assert.deepEqual(arr(r.calls.find(c=>c.method==='PUT').body,'ip'),['802']);
+ // 读不到组里现有的 IP 时不提交（否则会回收原有 IP）。
+ r=await batch('replace_ip',{},[4]);assert.equal(r.calls.filter(c=>c.method==='PUT').length,0);assert.match(r.body.results[0].error,/读不到/);
+ assert.equal((await batch('replace_ip',{num:0})).status,400);
  r=await batch('settings',{queues:4});assert.deepEqual(r.calls.map(c=>c.method+' '+c.route),['PUT clouds/7','PUT clouds/9'],'网卡多队列逐台修改');assert.equal(r.calls[0].body.get('queues'),'4');assert.equal([...r.calls[0].body.keys()].join(),'queues');
  r=await batch('settings',{in_bw:100,queues:2});assert.deepEqual(r.calls.map(c=>c.method+' '+c.route),['PUT clouds','PUT clouds/7','PUT clouds/9']);assert.equal(r.calls[0].body.get('queues'),null,'批量接口不带 queues');
  assert.equal((await batch('settings',{queues:65})).status,400);

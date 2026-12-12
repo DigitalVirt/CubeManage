@@ -32,6 +32,8 @@ const skeletonColumns:Record<string,{title:string;width:number;twoLine?:boolean}
  tasks:[{title:'任务 / 资源',width:6,twoLine:true},{title:'类型',width:5},{title:'状态',width:4},{title:'创建时间',width:8}]
 };
 /** 实例列表可排序的列；第一次点击的方向：文字升序，数值降序（先看最大的）。再点反向，第三次取消。 */
+/** 实时数据接口每次最多查询的实例数（服务端 /api/clouds/metrics 的上限）。 */
+const METRICS_CHUNK=100;
 const SORT_KEYS=['mainip','cpu','os','cpu_usage','memory_usage','current_out_bw','traffic'];
 const SORT_FIRST:Record<string,'asc'|'desc'>={mainip:'asc',os:'asc'};
 const SORT_HINT:Record<string,string>={cpu:'按 vCPU 数排序',current_out_bw:'按实时出带宽排序',traffic:'平台不支持按流量排序，只对当前页排序'};
@@ -61,7 +63,9 @@ export function Resources({kind,catalog,notify}:{kind:string;catalog:Record<stri
  const [selected,setSelected]=useState<Set<number>>(new Set()),[batch,setBatch]=useState<string|null>(null),[nodeBatch,setNodeBatch]=useState(false),[queueOpen,setQueueOpen]=useState(false);
  const [cloudMetrics,setCloudMetrics]=useState<Record<number,Row>>({}),[cloudPending,setCloudPending]=useState<Record<number,boolean>>({});
  const cloudIds=kind==='clouds'?(result?.data||[]).map(row=>Number(row.id)).join(','):'';
- useEffect(()=>{if(!cloudIds)return;let active=true,pending=false;const ids=cloudIds.split(',').map(Number);const load=async()=>{if(pending)return;pending=true;try{const value=await api('/clouds/metrics',send('POST',{id:ids}));const rows=Array.isArray(value)?value:value.data;if(active&&Array.isArray(rows))setCloudMetrics(v=>({...v,...Object.fromEntries(rows.filter(row=>ids.includes(Number(row.id))).map(row=>[row.id,row]))}));}catch(e){if(active)notify((e as Error).message,'danger');}finally{pending=false;}};load();const timer=setInterval(load,30000);return()=>{active=false;clearInterval(timer);};},[cloudIds,revision]);
+ // 本页实例的 CPU、内存和带宽：实时数据接口（/api/clouds/metrics → v1/clouds/real_data）每次最多 100 个实例，
+ // 每页 500 条时按 100 个一批同时请求；某一批失败只提示一次，其余批照常更新。
+ useEffect(()=>{if(!cloudIds)return;let active=true,pending=false;const ids=cloudIds.split(',').map(Number);const load=async()=>{if(pending)return;pending=true;try{const parts:number[][]=[];for(let i=0;i<ids.length;i+=METRICS_CHUNK)parts.push(ids.slice(i,i+METRICS_CHUNK));const settled=await Promise.allSettled(parts.map(part=>api('/clouds/metrics',send('POST',{id:part}))));const rows:Row[]=settled.flatMap(r=>r.status!=='fulfilled'?[]:Array.isArray(r.value)?r.value:Array.isArray(r.value?.data)?r.value.data:[]);if(active&&rows.length)setCloudMetrics(v=>({...v,...Object.fromEntries(rows.filter(row=>ids.includes(Number(row.id))).map(row=>[row.id,row]))}));const failed=settled.find(r=>r.status==='rejected');if(active&&failed)notify((failed.reason as Error).message,'danger');}finally{pending=false;}};load();const timer=setInterval(load,30000);return()=>{active=false;clearInterval(timer);};},[cloudIds,revision]);
  // 表头的刷新：不重新加载列表，本页实例每 5 个一批：并发 5 个实例状态请求（v1/clouds/:id/status，平台没有批量接口），
  // 同时用一个 v1/clouds/real_data 请求拿这 5 个实例的 CPU、内存和带宽；结果逐行更新。
  const [statesBusy,setStatesBusy]=useState(false);

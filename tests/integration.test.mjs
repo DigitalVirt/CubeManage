@@ -118,7 +118,9 @@ test('管理功能：镜像 / ISO / 用户增改查、只读日志与清理校�
  assert.equal((await request('/manage/users/'+user.id,'DELETE',{confirm:'wrong'})).status,400);assert.equal((await request('/manage/users/'+user.id,'DELETE',{confirm:String(user.id)})).status,200);
  assert.equal((await request('/manage/system-logs','POST',{name:'bad'})).status,405);
  assert.equal((await request('/manage/system-logs/1','DELETE',{confirm:'1'})).status,405);
- const metrics=await request('/clouds/metrics','POST',{id:[1001]});assert.equal(metrics.status,200);assert.equal((await metrics.json())[0].id,1001);assert.equal((await request('/clouds/metrics','POST',{id:[]})).status,400);assert.equal((await request('/clouds/metrics','POST',{id:['1001']})).status,400);assert.equal((await request('/clouds/1001/state')).status,200);
+ const metrics=await request('/clouds/metrics','POST',{id:[1001]});assert.equal(metrics.status,200);assert.equal((await metrics.json())[0].id,1001);assert.equal((await request('/clouds/metrics','POST',{id:[]})).status,400);assert.equal((await request('/clouds/metrics','POST',{id:['1001']})).status,400);
+ // 每次最多 100 个实例：实例列表每页 500 条时由页面按 100 个一批请求（Resources.tsx 的 METRICS_CHUNK）。
+ const hundred=Array.from({length:100},(_,i)=>2000+i);assert.equal((await request('/clouds/metrics','POST',{id:hundred})).status,200);assert.equal((await request('/clouds/metrics','POST',{id:[...hundred,2100]})).status,400);assert.equal((await request('/clouds/1001/state')).status,200);
  const scope={time:Math.floor(Date.now()/1000)-86400,type:['act_log','login_log']};assert.equal((await request('/log-cleanup/preview','POST',scope)).status,200);
  assert.equal((await request('/log-cleanup/preview','POST',{...scope,type:['tasks']})).status,400);
  assert.equal((await request('/log-cleanup/execute','POST',{...scope,confirm:'wrong'})).status,400);

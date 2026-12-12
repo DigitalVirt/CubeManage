@@ -27,7 +27,7 @@ export const batchActions:{id:string;title:string;tone:Tone;note:string}[]=[
  {id:'reinstall',title:'重装',tone:'danger',note:'系统盘将被重新安装，系统盘上的数据会全部丢失。'},
  {id:'rules',title:'规则应用',tone:'normal',note:'为实例应用智能带宽或智能 CPU 规则。'},
  {id:'ipv6',title:'添加IPV6',tone:'normal',note:'为每台实例添加指定数量的 IPv6 地址。'},
- {id:'replace_ip',title:'替换IP',tone:'danger',note:'重新分配普通 IPv4 地址，原 IP 将被释放，依赖原 IP 的服务会中断。'},
+ {id:'replace_ip',title:'替换IP',tone:'danger',note:'逐台更换实例默认 IP 组里的普通 IPv4：从空闲 IP 中分配新 IP，原 IP 释放，弹性 IP 保留；主 IP 被换掉时改用第一个新 IP。依赖原 IP 的服务会中断。'},
  {id:'rebuild',title:'一键重建实例',tone:'danger',note:'按原配置重建实例，现有数据会全部丢失。'}
 ];
 
@@ -86,7 +86,10 @@ export function Flag({checked,onChange,children}:{checked:boolean;onChange:(v:bo
 }
 const randomPassword=()=>{const chars='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';const a=new Uint32Array(14);crypto.getRandomValues(a);return Array.from(a,n=>chars[n%chars.length]).join('')+'#7';};
 
-type Result={total:number;success:number;failed:number;results:{id:number;ok:boolean;error?:string}[];passwords?:{id:number;password:string}[];ipv6?:{id:number;ipv6:string[]}[];submitted?:number};
+type Result={total:number;success:number;failed:number;results:{id:number;ok:boolean;error?:string;ip?:number[];ips?:string[]}[];passwords?:{id:number;password:string}[];ipv6?:{id:number;ipv6:string[]}[];replaced?:{id:number;ips:string[]}[];submitted?:number};
+
+/** 逐台提交（每台一个请求，弹窗逐台显示进度）的批量操作：迁移、替换 IP。 */
+const ONE_BY_ONE=['migrate','replace_ip'];
 
 export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;rows:Row[];onClose:()=>void;onDone:(summary:string)=>void}){
  const spec=batchActions.find(a=>a.id===actionId)!;
@@ -104,7 +107,7 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
   :actionId==='migrate'&&!v.node?'请选择目标节点'
   :actionId==='rules'&&!v.advanced_bw&&!v.advanced_cpu?'请至少选择一条规则'
   :actionId==='ipv6'&&!(Number(v.num)>=1&&Number(v.num)<=1000)?'数量应为 1～1000'
-  :actionId==='replace_ip'&&!(Number(v.num)>=1)?'请填写每台的 IPv4 数量'
+  :actionId==='replace_ip'&&(v.num||'')!==''&&!(Number.isInteger(Number(v.num))&&Number(v.num)>=1&&Number(v.num)<=256)?'每台新 IP 数量应为 1～256，留空则与现在相同'
   :actionId==='settings'&&!['in_bw','out_bw','cpu_limit','read_bytes_sec','write_bytes_sec','read_iops_sec','write_iops_sec','queues'].some(k=>v[k]!==undefined&&v[k]!=='')?'请至少填写一项设置':'';
 
  function payload(){
@@ -122,7 +125,7 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
  }
  async function run(){
   setBusy(true);setError('');
-  if(actionId==='migrate'){await runOneByOne();return;}
+  if(ONE_BY_ONE.includes(actionId)){await runOneByOne();return;}
   // 每 10 个实例一个请求，逐批显示进度，可以在两批之间停止；各批返回的密码、IPv6、提交数合并显示。
   stopRef.current=false;const body=payload();
   try{
@@ -137,7 +140,7 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
   catch(e){setError((e as Error).message);}
   finally{setBusy(false);}
  }
- // 迁移: one request per instance from here, so the dialog shows each instance as it is submitted (and can stop
+ // 迁移、替换 IP: one request per instance from here, so the dialog shows each instance as it is submitted (and can stop
  // after the current one). IPs handed out to earlier instances are passed back so the next one gets different ones.
  async function runOneByOne(){
   const ids=rows.map(r=>Number(r.id)),used:number[]=[],results:Result['results']=[];stopRef.current=false;
@@ -146,13 +149,13 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
   for(const id of ids){
    if(stopRef.current){items[id]={state:'skip'};results.push({id,ok:false,error:'已停止，未提交'});continue;}
    items[id]={state:'run'};setProgress(p=>({...p!,items:{...items}}));
-   try{const r=await api<Result>('/clouds/batch/migrate',send('POST',{ids:[id],count:1,...payload(),exclude_ip:used}));const one=r.results[0]||{id,ok:false,error:'平台没有返回结果'};
-    if(Array.isArray((one as Row).ip))used.push(...(one as Row).ip);results.push(one);items[id]=one.ok?{state:'ok'}:{state:'fail',error:one.error};}
+   try{const r=await api<Result>('/clouds/batch/'+actionId,send('POST',{ids:[id],count:1,...payload(),exclude_ip:used}));const one=r.results[0]||{id,ok:false,error:'平台没有返回结果'};
+    if(Array.isArray(one.ip))used.push(...one.ip);results.push(one);items[id]=one.ok?{state:'ok'}:{state:'fail',error:one.error};}
    catch(e){results.push({id,ok:false,error:(e as Error).message});items[id]={state:'fail',error:(e as Error).message};}
    setProgress(p=>({...p!,done:p!.done+1,items:{...items}}));
   }
-  const success=results.filter(r=>r.ok).length;
-  setResult({total:results.length,success,failed:results.length-success,results});setBusy(false);
+  const success=results.filter(r=>r.ok).length,replaced=results.filter(r=>r.ips?.length).map(r=>({id:r.id,ips:r.ips!}));
+  setResult({total:results.length,success,failed:results.length-success,results,...(actionId==='replace_ip'?{replaced}:{})});setBusy(false);
  }
  const summary=result?(result.failed?`批量「${spec.title}」：${result.success} 个成功，${result.failed} 个失败`:`已为 ${result.success} 个实例提交「${spec.title}」，可在任务日志中查看执行进度`):'';
  const finish=()=>onDone(summary);
@@ -183,8 +186,8 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
   </>
   :actionId==='ipv6'?<NumberField label="每台添加数量" value={v.num??'1'} onChange={set('num')} placeholder="1～1000"/>
   :actionId==='replace_ip'?<>
-   <NumberField label="每台分配的 IPv4 数量" value={v.num??'1'} onChange={set('num')}/>
-   <Select label="IP 分组" value={v.ip_group||''} onChange={set('ip_group')} empty="自动分配" lookup={groups}/>
+   <NumberField label="每台新 IP 数量" value={v.num??''} onChange={set('num')} placeholder="与现在相同"/>
+   <Select label="IP 分组" value={v.ip_group||''} onChange={set('ip_group')} empty="不限" hint="只从这个分组的 IP 段里分配新 IP。" lookup={groups}/>
   </>
   :actionId==='settings'?<div className="batch-grid">
    <NumberField label="进带宽" unit="Mbps" value={v.in_bw||''} onChange={set('in_bw')} placeholder="不修改"/>
@@ -198,14 +201,14 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
   </div>:null;
 
  // Fill the numeric defaults once so the payload carries what the field shows.
- useEffect(()=>{if(actionId==='ipv6'||actionId==='replace_ip')setV(x=>({num:'1',...x}));},[actionId]);
+ useEffect(()=>{if(actionId==='ipv6')setV(x=>({num:'1',...x}));},[actionId]);
 
  return <Dialog wide={['reinstall','settings','migrate','rules','replace_ip'].includes(actionId)} title={'批量'+spec.title} onClose={()=>{if(busy)return;result?finish():onClose();}} footer={result
    ?<Button onPress={finish}>完成</Button>
-   :progress&&busy?<Button variant="outline" isDisabled={stopRef.current} onPress={()=>{stopRef.current=true;setProgress(p=>p&&{...p});}}>{stopRef.current?(actionId==='migrate'?'将在当前实例后停止…':'将在当前这批后停止…'):'停止提交'}</Button>
+   :progress&&busy?<Button variant="outline" isDisabled={stopRef.current} onPress={()=>{stopRef.current=true;setProgress(p=>p&&{...p});}}>{stopRef.current?(ONE_BY_ONE.includes(actionId)?'将在当前实例后停止…':'将在当前这批后停止…'):'停止提交'}</Button>
    :<><Button variant="outline" isDisabled={busy} onPress={onClose}>取消</Button><Button variant={spec.tone==='danger'?'danger':'primary'} isPending={busy} isDisabled={busy||Boolean(missing)} onPress={run}>{busy?'正在提交…':spec.title+' '+rows.length+' 个实例'}</Button></>}>
   <div className="batch-dialog">
-   {!result&&progress&&busy&&<BatchProgress title={actionId==='migrate'?'正在逐台提交迁移':'正在提交'+spec.title} rows={rows} progress={progress}/>}
+   {!result&&progress&&busy&&<BatchProgress title={actionId==='migrate'?'正在逐台提交迁移':actionId==='replace_ip'?'正在逐台更换 IP':'正在提交'+spec.title} rows={rows} progress={progress} okText={actionId==='replace_ip'?'已更换':undefined}/>}
    {!result&&!(progress&&busy)&&<>
     {spec.note&&<div className={'batch-note tone-'+spec.tone}>{spec.tone==='danger'?<TriangleAlert size={16}/>:<CircleAlert size={16}/>}<span>{spec.note}</span></div>}
     {form&&<div className="batch-form">{form}</div>}
@@ -216,6 +219,7 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
     <div className={'batch-summary'+(result.failed?' has-failed':'')}>{result.failed?<CircleAlert size={18}/>:<CircleCheck size={18}/>}<div><strong>{result.failed?`${result.success} 个成功，${result.failed} 个失败`:`${result.success} 个实例已提交`}</strong><span>{result.failed?'失败的实例保持不变，可修正后重试。':'平台会在后台执行，可在任务日志中查看进度。'}</span></div></div>
     {result.results.some(r=>!r.ok)&&<ul className="batch-results">{result.results.filter(r=>!r.ok).map(r=><li key={r.id}><span>{host(r.id)}</span><em>{r.error}</em></li>)}</ul>}
     {result.passwords&&result.passwords.length>0&&<div className="batch-secret"><div className="batch-secret-head"><strong>新密码（只显示这一次）</strong><Button variant="ghost" size="sm" onPress={copyPasswords}>{copied?<ClipboardCheck size={14}/>:<Clipboard size={14}/>}{copied?'已复制':'全部复制'}</Button></div><ul>{result.passwords.map(p=><li key={p.id}><span>{host(p.id)}</span><code>{p.password}</code></li>)}</ul></div>}
+    {result.replaced&&result.replaced.length>0&&<div className="batch-secret"><div className="batch-secret-head"><strong>新的 IPv4 地址</strong></div><ul>{result.replaced.map(x=><li key={x.id}><span>{host(x.id)}</span><code>{x.ips.join('  ')}</code></li>)}</ul></div>}
     {result.ipv6&&result.ipv6.length>0&&<div className="batch-secret"><div className="batch-secret-head"><strong>新增的 IPv6 地址</strong></div><ul>{result.ipv6.map(x=><li key={x.id}><span>{host(x.id)}</span><code>{x.ipv6.join('  ')}</code></li>)}</ul></div>}
     {error&&<ErrorBox message={error}/>}
    </>}
