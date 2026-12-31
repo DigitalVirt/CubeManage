@@ -163,6 +163,7 @@ export function InstanceDetail({id,onClose,notify}:{id:string|number;onClose:()=
      <ActionTile icon={<Camera size={18}/>} label="快照" onPress={()=>setExtra('snap')}/>
      <ActionTile icon={<Archive size={18}/>} label="备份" onPress={()=>setExtra('backup')}/>
      <ActionTile icon={<CalendarClock size={18}/>} label="计划任务" onPress={()=>setExtra('cron')}/>
+     <ActionTile icon={<ArrowLeftRight size={18}/>} label="迁移" onPress={()=>open('migrate')}/>
     </div>
    </Card>
   </div>
@@ -291,7 +292,7 @@ function DetailSkeleton({onClose,id}:{onClose:()=>void;id:string|number}){
   <div className="inst-grid">
    <Card className="inst-facts"><dl>{['操作系统','节点','实例密码','实例 ID','所属用户','创建时间'].map((t,i)=><div key={t}><dt>{t}</dt><dd>{sk(['9rem','5.5rem','7.5rem','3rem','5rem','9rem'][i])}</dd></div>)}</dl></Card>
    <Card className="inst-traffic" title="流量计费统计" icon={<ArrowDownUp size={16}/>}><div className="inst-traffic-row">{sk('5rem')}{sk('2.5rem')}</div>{sk('8rem','sk-title')}<Skeleton animationType="pulse" className="sk-track"/><ul className="inst-traffic-periods">{['今日','最近 7 天','本月'].map(t=><li key={t}><div className="itp-head"><span>{t}</span>{sk('3.5rem')}</div><div className="itp-sub">{sk('4.5rem')}{sk('4.5rem')}</div></li>)}</ul></Card>
-   <Card className="inst-actions"><div className="inst-action-grid">{Array.from({length:11},(_,i)=><div key={i}>{tile}</div>)}</div></Card>
+   <Card className="inst-actions"><div className="inst-action-grid">{Array.from({length:12},(_,i)=><div key={i}>{tile}</div>)}</div></Card>
   </div>
   <div className="inst-lower">
    <div className="inst-col">

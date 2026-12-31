@@ -1,3 +1,4 @@
+import {randomInt} from 'node:crypto';
 import {HttpError,listResult} from './cube-client.mjs';
 
 /**
@@ -62,6 +63,8 @@ async function migrateTasks(client){
  }
  return {byId,byHost};
 }
+/** 从 list 里随机挑 count 个（不重复，Fisher–Yates 洗牌的前 count 步），不改动原数组。 */
+function pickRandom(list,count){const a=[...list];for(let i=0;i<count&&i<a.length;i++){const j=i+randomInt(a.length-i);[a[i],a[j]]=[a[j],a[i]];}return a.slice(0,count);}
 const dataOf=r=>r?.data&&!Array.isArray(r.data)&&r.id==null?r.data:r||{};
 /**
  * 为一台实例更换默认 IP 组（第一个网卡）里的普通 IPv4，弹性 IP 保留：
@@ -72,7 +75,7 @@ const dataOf=r=>r?.data&&!Array.isArray(r.data)&&r.id==null?r.data:r||{};
  * 5. 再删旧 IP：同一接口，ip = 保留的弹性 IP + 新 IP。
  * 一次请求换掉全部普通 IP（包括主 IP）时平台只回“IP错误”，所以分三步，主 IP 先换到新 IP 上再回收旧 IP；
  * 哪一步失败就停在哪一步，结果里写明（加不上时实例不变；设主 IP 失败时旧 IP 不删）。
- * 新 IP 数量默认与现在的普通 IP 相同；segments 限定从哪些 IP 段挑；taken 是这一批里已分给其他实例的 IP，不重复分配。
+ * 新 IP 从空闲普通 IP 里随机挑，数量默认与现在的普通 IP 相同；segments 限定从哪些 IP 段挑；taken 是这一批里已分给其他实例的 IP，不重复分配。
  */
 async function replaceIp(client,id,{num,segments,taken}){
  const info=dataOf(await client.request('GET',`clouds/${id}`));const gid=Number(info?.default_bw_group?.id);
@@ -87,7 +90,8 @@ async function replaceIp(client,id,{num,segments,taken}){
  const count=num??Math.max(1,old.length);
  const free=all.filter(x=>!x.current&&!x.elastic&&!taken.has(x.id)&&(!segments||segments.has(x.seg)));
  if(free.length<count)throw new HttpError(409,`可换的空闲 IP 不足（需要 ${count} 个，剩余 ${free.length} 个）`);
- const picked=free.slice(0,count);
+ // 在空闲 IP 里随机挑，不按顺序取前几个，免得新 IP 都挤在段首、彼此相邻
+ const picked=pickRandom(free,count);
  const put=list=>client.request('PUT',`clouds/${id}/bw_group_ip`,{body:{bw_group:gid,ip:list.map(x=>x.id)}});
  const step=async(label,fn)=>{try{return await fn();}catch(e){if(e?.status===401)throw e;const err=new HttpError(e?.status||502,label+e.message);err.partial=true;throw err;}};
  let r;

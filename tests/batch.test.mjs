@@ -75,22 +75,29 @@ test('批量操作：真实代理按文档调用平台接口、汇总结果',asy
  r=await batch('rules',{advanced_bw:4});assert.equal(r.calls[0].method+' '+r.calls[0].route,'PUT clouds/advanced_rule');assert.equal(r.calls[0].body.get('advanced_bw'),'4');assert.equal(r.calls[0].body.get('advanced_cpu'),null);
  r=await batch('ipv6',{num:2});assert.equal(r.calls[0].method+' '+r.calls[0].route,'POST clouds/ipv6');assert.deepEqual(arr(r.calls[0].body,'ids'),['7','9']);assert.deepEqual(r.body.ipv6.map(x=>x.ipv6[0]),['2001:db8::7','2001:db8::9']);
  // 替换 IP：逐台调用按带宽组修改IP地址（不用平台批量替换接口），分三步：先加新 IP（现有 IP + 新 IP），原主 IP 要换掉时设置主 IP，
- // 再删旧 IP（弹性 IP 保留 + 新 IP）；数量与现在相同，各台不重复；主 IP 不在这个组里时不动。
+ // 再删旧 IP（弹性 IP 保留 + 新 IP）；新 IP 从空闲普通 IP 里随机挑（弹性 IP 不挑），数量与现在相同，各台不重复；主 IP 不在这个组里时不动。
  const replaceCalls=calls=>calls.filter(c=>c.method!=='GET').map(c=>c.route.endsWith('/mainip')?[c.route,c.body.get('ip')]:[c.route,arr(c.body,'ip')]);
  const clearPuts=()=>{for(const k in putCount)delete putCount[k];};
+ const FREE=['801','802','803','901'],IPS={801:'198.51.100.1',802:'198.51.100.2',803:'198.51.100.3',901:'198.51.100.201'};
  clearPuts();r=await batch('replace_ip',{});
  assert.ok(!r.calls.some(c=>c.route==='clouds/ip/change'),'不调用批量替换接口');
  assert.ok(r.calls.filter(c=>c.method==='PUT').every(c=>c.body.get('bw_group')===(c.route.startsWith('clouds/7')?'70':'90')));
- assert.deepEqual(replaceCalls(r.calls),[
-  ['clouds/7/bw_group_ip',['71','72','75','801','802']],['clouds/7/mainip','801'],['clouds/7/bw_group_ip',['75','801','802']],
-  ['clouds/9/bw_group_ip',['91','803']],['clouds/9/bw_group_ip',['803']]]);
- assert.equal(r.calls.find(c=>c.route.endsWith('/mainip')).body.get('version'),'v4');
- assert.equal(r.body.success,2);assert.deepEqual(r.body.replaced,[{id:7,ips:['198.51.100.1','198.51.100.2']},{id:9,ips:['198.51.100.3']}]);assert.deepEqual(r.body.results[0].ip,[801,802]);
+ {const steps=replaceCalls(r.calls);assert.deepEqual(steps.map(s=>s[0]),['clouds/7/bw_group_ip','clouds/7/mainip','clouds/7/bw_group_ip','clouds/9/bw_group_ip','clouds/9/bw_group_ip']);
+  const new7=steps[2][1].slice(1),new9=steps[4][1];
+  assert.equal(new7.length,2);assert.equal(new9.length,1);
+  const all=[...new7,...new9];assert.equal(new Set(all).size,3,'各台不重复');assert.ok(all.every(x=>FREE.includes(x)),'只挑空闲普通 IP（段 A、段 B），弹性 IP 888 不会被挑');
+  assert.deepEqual(steps[0][1],['71','72','75',...new7]);assert.deepEqual(steps[2][1],['75',...new7]);assert.equal(steps[1][1],new7[0]);
+  assert.deepEqual(steps[3][1],['91',...new9]);
+  assert.equal(r.calls.find(c=>c.route.endsWith('/mainip')).body.get('version'),'v4');
+  assert.equal(r.body.success,2);assert.deepEqual(r.body.replaced,[{id:7,ips:new7.map(x=>IPS[x])},{id:9,ips:new9.map(x=>IPS[x])}]);assert.deepEqual(r.body.results[0].ip,new7.map(Number));}
+ // 随机挑：同一台反复换，挑到的不总是同一个（按顺序取的话永远是 801），且四个空闲 IP 都可能挑到。
+ {const seen=new Set();for(let i=0;i<30;i++){clearPuts();const x=await batch('replace_ip',{},[9]);seen.add(arr(x.calls.filter(c=>c.method==='PUT')[1].body,'ip')[0]);}
+  assert.ok(seen.size>1,'30 次都挑到同一个 IP，不是随机的：'+[...seen]);for(let i=0;i<60&&seen.size<4;i++){clearPuts();const x=await batch('replace_ip',{},[9]);seen.add(arr(x.calls.filter(c=>c.method==='PUT')[1].body,'ip')[0]);}assert.equal(seen.size,4,'四个空闲 IP 都应能被挑到');assert.ok([...seen].every(x=>FREE.includes(x)));}
  // 指定数量和 IP 分组：只从该分组的 IP 段挑；不够的那台失败，其他照常。
  clearPuts();r=await batch('replace_ip',{num:1,ip_group:2});assert.deepEqual(replaceCalls(r.calls).filter(c=>c[0].endsWith('bw_group_ip')),[['clouds/7/bw_group_ip',['71','72','75','901']],['clouds/7/bw_group_ip',['75','901']]]);
  assert.equal(r.body.failed,1);assert.match(r.body.results.find(x=>x.id===9).error,/空闲 IP 不足（需要 1 个，剩余 0 个）/);
  // 逐台提交时（弹窗进度）已分给前面实例的 IP 通过 exclude_ip 排除。
- clearPuts();r=await batch('replace_ip',{exclude_ip:[801]},[9]);assert.deepEqual(replaceCalls(r.calls),[['clouds/9/bw_group_ip',['91','802']],['clouds/9/bw_group_ip',['802']]]);
+ for(let i=0;i<10;i++){clearPuts();r=await batch('replace_ip',{exclude_ip:[801]},[9]);const picked=arr(r.calls.filter(c=>c.method==='PUT')[1].body,'ip');assert.equal(picked.length,1);assert.ok(['802','803','901'].includes(picked[0]),'不挑已排除的 801');}
  // 读不到组里现有的 IP 时不提交（否则会回收原有 IP）。
  r=await batch('replace_ip',{},[4]);assert.equal(r.calls.filter(c=>c.method==='PUT').length,0);assert.match(r.body.results[0].error,/读不到/);
  // 加新 IP 失败：实例不变，不再设主 IP、不删旧 IP，原因原样带上。
@@ -98,7 +105,7 @@ test('批量操作：真实代理按文档调用平台接口、汇总结果',asy
  assert.equal(r.body.failed,1);assert.equal(r.body.results[0].error,'添加新 IP 失败，实例未改动：IP错误');assert.equal(r.body.replaced.length,0);
  // 设置主 IP 失败：新 IP 已加上，旧 IP 不删（否则会删掉主 IP）。
  clearPuts();replaceFail='main';r=await batch('replace_ip',{},[7]);assert.deepEqual(replaceCalls(r.calls).map(c=>c[0]),['clouds/7/bw_group_ip','clouds/7/mainip']);
- assert.equal(r.body.failed,1);assert.match(r.body.results[0].error,/^新 IP 已加上，但设置主 IP 失败，旧 IP 未删除：主IP错误/);assert.deepEqual(r.body.replaced,[{id:7,ips:['198.51.100.1','198.51.100.2']}]);
+ assert.equal(r.body.failed,1);assert.match(r.body.results[0].error,/^新 IP 已加上，但设置主 IP 失败，旧 IP 未删除：主IP错误/);assert.equal(r.body.replaced[0].ips.length,2);
  // 删旧 IP 失败：新 IP 已加上并设为主 IP，结果里说明旧 IP 还在。
  clearPuts();replaceFail='remove';r=await batch('replace_ip',{},[7]);assert.equal(r.calls.filter(c=>c.method==='PUT').length,2);
  assert.match(r.body.results[0].error,/^新 IP 已加上并设为主 IP，但删除旧 IP 失败：IP错误/);

@@ -27,7 +27,7 @@ export const batchActions:{id:string;title:string;tone:Tone;note:string}[]=[
  {id:'reinstall',title:'重装',tone:'danger',note:'系统盘将被重新安装，系统盘上的数据会全部丢失。'},
  {id:'rules',title:'规则应用',tone:'normal',note:'为实例应用智能带宽或智能 CPU 规则。'},
  {id:'ipv6',title:'添加IPV6',tone:'normal',note:'为每台实例添加指定数量的 IPv6 地址。'},
- {id:'replace_ip',title:'替换IP',tone:'danger',note:'逐台更换实例默认 IP 组里的普通 IPv4：先加上空闲的新 IP，主 IP 改用第一个新 IP，再释放原 IP；弹性 IP 保留。某一步失败会停在那一步并说明。依赖原 IP 的服务会中断。'},
+ {id:'replace_ip',title:'替换IP',tone:'danger',note:'逐台更换实例默认 IP 组里的普通 IPv4：先从空闲 IP 中随机挑新 IP 加上，主 IP 改用第一个新 IP，再释放原 IP；弹性 IP 保留。某一步失败会停在那一步并说明。依赖原 IP 的服务会中断。'},
  {id:'rebuild',title:'一键重建实例',tone:'danger',note:'按原配置重建实例，现有数据会全部丢失。'}
 ];
 
@@ -86,17 +86,42 @@ export function Flag({checked,onChange,children}:{checked:boolean;onChange:(v:bo
 }
 const randomPassword=()=>{const chars='ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';const a=new Uint32Array(14);crypto.getRandomValues(a);return Array.from(a,n=>chars[n%chars.length]).join('')+'#7';};
 
-type Result={total:number;success:number;failed:number;results:{id:number;ok:boolean;error?:string;ip?:number[];ips?:string[]}[];passwords?:{id:number;password:string}[];ipv6?:{id:number;ipv6:string[]}[];replaced?:{id:number;ips:string[]}[];submitted?:number};
+type Result={total:number;success:number;failed:number;results:{id:number;ok:boolean;task?:number;error?:string;ip?:number[];ips?:string[]}[];passwords?:{id:number;password:string}[];ipv6?:{id:number;ipv6:string[]}[];replaced?:{id:number;ips:string[]}[];submitted?:number};
+
+/** 详情页和批量操作共用迁移选项。单台迁移时排除当前节点。 */
+export function useMigration(active:boolean,cloud?:Row){
+ const nodes=useOptions(active?'migrate_nodes':null);
+ const [node,setNode]=useState(''),[mode,setMode]=useState('0'),[assignIp,setAssignIp]=useState(false);
+ const current=Number(cloud?.node_id??cloud?.node);
+ const options=cloud&&nodes.options?nodes.options.filter(o=>Number(o.id)!==current):nodes.options;
+ const valid=options?.some(o=>String(o.id)===node);
+ const empty=nodes.error?'目标节点加载失败':!options?'正在加载目标节点…':!options.length?'暂无可迁移的目标节点':'请选择目标节点';
+ const hint=cloud?cloud.node_name?'当前节点：'+cloud.node_name:undefined:'已在目标节点上的实例会在结果里显示为失败，不影响其他实例。';
+ const payload={node:Number(node),assign_ip:assignIp,...(mode?{mode}:{})};
+ const form=active&&<>
+  <Select label="目标节点" value={valid?node:''} onChange={setNode} empty={empty} hint={hint} lookup={{options,error:nodes.error}}/>
+  <Field label="迁移方式" hint={mode==='0'?'冷迁移会关机，迁移期间服务将中断。':mode===''?'平台优先尝试热迁移，回退到冷迁移时服务会中断。':undefined}><Choice aria-label="迁移方式" value={mode} onChange={e=>setMode(e.target.value)}><option value="">自动（热迁移优先）</option><option value="1">热迁移</option><option value="0">冷迁移</option></Choice></Field>
+  <div className="batch-field"><Flag checked={assignIp} onChange={setAssignIp}>重新分配 IP</Flag><small>从目标节点分配与现有数量相同的新 IPv4 地址，原 IP 将释放。</small></div>
+ </>;
+ return {form,payload,missing:active&&!valid};
+}
 
 /** 逐台提交（每台一个请求，弹窗逐台显示进度）的批量操作：迁移、替换 IP。 */
 const ONE_BY_ONE=['migrate','replace_ip'];
+
+/** 接口即使返回 HTTP 200，也要检查该实例的提交结果。 */
+export async function submitOne(actionId:string,id:number,body:Row,used:number[]=[]){
+ const r=await api<Result>('/clouds/batch/'+actionId,send('POST',{...body,ids:[id],count:1,exclude_ip:used}));
+ return r.results?.find(x=>Number(x.id)===id)??{id,ok:false,error:'平台没有返回结果'};
+}
 
 export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;rows:Row[];onClose:()=>void;onDone:(summary:string)=>void}){
  const spec=batchActions.find(a=>a.id===actionId)!;
  const [v,setV]=useState<Record<string,string>>({}),[flags,setFlags]=useState<Record<string,boolean>>({same:true}),[busy,setBusy]=useState(false),[progress,setProgress]=useState<Progress|null>(null),stopRef=useRef(false),[error,setError]=useState(''),[result,setResult]=useState<Result|null>(null),[copied,setCopied]=useState(false);
  const set=(k:string)=>(value:string)=>setV(x=>({...x,[k]:value}));const flag=(k:string)=>(value:boolean)=>setFlags(x=>({...x,[k]:value}));
  const lookup=(name:string,when:boolean)=>useOptions(when?name:null);
- const images=useOptions(actionId==='reinstall'?'images':null,rows.map(r=>Number(r.node_id??r.node))),keys=lookup('ssh_keys',actionId==='reinstall'),presets=lookup('app_presets',SHOW_APP_PRESETS&&actionId==='reinstall'),nodes=lookup('migrate_nodes',actionId==='migrate'),groups=lookup('ip_groups',actionId==='replace_ip'),bw=lookup('bw_rules',actionId==='rules'),cpu=lookup('cpu_rules',actionId==='rules');
+ const images=useOptions(actionId==='reinstall'?'images':null,rows.map(r=>Number(r.node_id??r.node))),keys=lookup('ssh_keys',actionId==='reinstall'),presets=lookup('app_presets',SHOW_APP_PRESETS&&actionId==='reinstall'),groups=lookup('ip_groups',actionId==='replace_ip'),bw=lookup('bw_rules',actionId==='rules'),cpu=lookup('cpu_rules',actionId==='rules');
+ const migration=useMigration(actionId==='migrate');
  const byId=new Map(rows.map(r=>[Number(r.id),r]));const host=(id:number)=>byId.get(id)?.hostname||'#'+id;
 
  // What the confirm button needs before it can run; the reason shows as the button's hint.
@@ -104,7 +129,6 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
   :actionId==='reinstall'&&!v.os?'请选择系统镜像'
   :actionId==='reinstall'&&v.login==='key'&&!v.ssh_key?'请选择 SSH 密钥'
   :actionId==='reinstall'&&v.login!=='key'&&(v.password||'').length<6?'请填写至少 6 位的新密码'
-  :actionId==='migrate'&&!v.node?'请选择目标节点'
   :actionId==='rules'&&!v.advanced_bw&&!v.advanced_cpu?'请至少选择一条规则'
   :actionId==='ipv6'&&!(Number(v.num)>=1&&Number(v.num)<=1000)?'数量应为 1～1000'
   :actionId==='replace_ip'&&(v.num||'')!==''&&!(Number.isInteger(Number(v.num))&&Number(v.num)>=1&&Number(v.num)<=256)?'每台新 IP 数量应为 1～256，留空则与现在相同'
@@ -115,7 +139,7 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
   switch(actionId){
    case 'password':return {password:flags.same?v.password:randomPassword(),same:flags.same};
    case 'reinstall':return {os:num('os'),password_type:v.login==='key'?1:0,password:v.login==='key'?undefined:v.password,ssh_key:num('ssh_key'),format_data_disk:Boolean(flags.format),app_preset_id:num('app_preset_id')};
-   case 'migrate':{const mode=v.mode??'0';return {node:num('node'),assign_ip:Boolean(flags.assign_ip),...(mode?{mode}:{})};}
+   case 'migrate':return migration.payload;
    case 'rules':return {advanced_bw:num('advanced_bw'),advanced_cpu:num('advanced_cpu')};
    case 'ipv6':return {num:num('num')};
    case 'replace_ip':return {num:num('num'),ip_group:num('ip_group')};
@@ -149,7 +173,7 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
   for(const id of ids){
    if(stopRef.current){items[id]={state:'skip'};results.push({id,ok:false,error:'已停止，未提交'});continue;}
    items[id]={state:'run'};setProgress(p=>({...p!,items:{...items}}));
-   try{const r=await api<Result>('/clouds/batch/'+actionId,send('POST',{ids:[id],count:1,...payload(),exclude_ip:used}));const one=r.results[0]||{id,ok:false,error:'平台没有返回结果'};
+   try{const one=await submitOne(actionId,id,payload(),used);
     if(Array.isArray(one.ip))used.push(...one.ip);results.push(one);items[id]=one.ok?{state:'ok'}:{state:'fail',error:one.error};}
    catch(e){results.push({id,ok:false,error:(e as Error).message});items[id]={state:'fail',error:(e as Error).message};}
    setProgress(p=>({...p!,done:p!.done+1,items:{...items}}));
@@ -175,11 +199,7 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
    {SHOW_APP_PRESETS&&<Select label="应用预设" value={v.app_preset_id||''} onChange={set('app_preset_id')} empty="不安装" lookup={presets}/>}
    <Flag checked={Boolean(flags.format)} onChange={flag('format')}>同时格式化数据盘</Flag>
   </>
-  :actionId==='migrate'?<>
-   <Select label="目标节点" value={v.node||''} onChange={set('node')} empty="请选择目标节点" hint="已在目标节点上的实例会在结果里显示为失败，不影响其他实例。" lookup={nodes}/>
-   <Field label="迁移方式" hint="默认冷迁移；选“自动”时由平台优先尝试热迁移。"><Choice aria-label="迁移方式" value={v.mode??'0'} onChange={e=>set('mode')(e.target.value)}><option value="">自动（热迁移优先）</option><option value="1">热迁移</option><option value="0">冷迁移</option></Choice></Field>
-   <div className="batch-field"><Flag checked={Boolean(flags.assign_ip)} onChange={flag('assign_ip')}>重新分配 IP</Flag><small>从目标节点的空闲 IP 中为每台分配与现有数量相同的新 IP，原 IP 释放。</small></div>
-  </>
+  :actionId==='migrate'?migration.form
   :actionId==='rules'?<>
    <Select label="智能带宽规则" value={v.advanced_bw||''} onChange={set('advanced_bw')} empty="不修改" lookup={bw}/>
    <Select label="智能 CPU 规则" value={v.advanced_cpu||''} onChange={set('advanced_cpu')} empty="不修改" lookup={cpu}/>
@@ -206,8 +226,8 @@ export function BatchOperation({actionId,rows,onClose,onDone}:{actionId:string;r
  return <Dialog wide={['reinstall','settings','migrate','rules','replace_ip'].includes(actionId)} title={'批量'+spec.title} onClose={()=>{if(busy)return;result?finish():onClose();}} footer={result
    ?<Button onPress={finish}>完成</Button>
    :progress&&busy?<Button variant="outline" isDisabled={stopRef.current} onPress={()=>{stopRef.current=true;setProgress(p=>p&&{...p});}}>{stopRef.current?(ONE_BY_ONE.includes(actionId)?'将在当前实例后停止…':'将在当前这批后停止…'):'停止提交'}</Button>
-   :<><Button variant="outline" isDisabled={busy} onPress={onClose}>取消</Button><Button variant={spec.tone==='danger'?'danger':'primary'} isPending={busy} isDisabled={busy||Boolean(missing)} onPress={run}>{busy?'正在提交…':spec.title+' '+rows.length+' 个实例'}</Button></>}>
-  <div className="batch-dialog">
+   :<><Button variant="outline" isDisabled={busy} onPress={onClose}>取消</Button><Button variant={spec.tone==='danger'?'danger':'primary'} isPending={busy} isDisabled={busy||Boolean(missing)||migration.missing} onPress={run}>{busy?'正在提交…':spec.title+' '+rows.length+' 个实例'}</Button></>}>
+  <div className={actionId==='migrate'?'batch-dialog migration-dialog':'batch-dialog'}>
    {!result&&progress&&busy&&<BatchProgress title={actionId==='migrate'?'正在逐台提交迁移':actionId==='replace_ip'?'正在逐台更换 IP':'正在提交'+spec.title} rows={rows} progress={progress} okText={actionId==='replace_ip'?'已更换':undefined}/>}
    {!result&&!(progress&&busy)&&<>
     {spec.note&&<div className={'batch-note tone-'+spec.tone}>{spec.tone==='danger'?<TriangleAlert size={16}/>:<CircleAlert size={16}/>}<span>{spec.note}</span></div>}

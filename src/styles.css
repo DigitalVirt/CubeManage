@@ -323,6 +323,7 @@ a.instance-owner:focus-visible{outline:2px solid var(--focus);outline-offset:2px
 
 /* Batch dialog: who it touches, what happens, the form, then the outcome in the same frame. */
 .batch-dialog{display:grid;gap:1.125rem}
+.migration-dialog,.migration-dialog .select__value{overflow-wrap:anywhere}
 .batch-targets{display:grid;gap:.5rem;list-style:none;margin:0;padding:0}
 .batch-targets-label{font-size:.8125rem;color:var(--muted)}
 .batch-chips{display:flex;flex-wrap:wrap;gap:.375rem;max-height:6.5rem;overflow:auto}

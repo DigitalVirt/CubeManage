@@ -61,7 +61,7 @@ export function MigrationQueue({onClose,onChanged,notify}:{onClose:()=>void;onCh
   </>}>
   {error&&<ErrorBox message={error} retry={()=>setRevision(v=>v+1)}/>}
   {!rows&&!error?<TableSkeleton columns={[{title:'',width:0},{title:'实例',width:9},{title:'状态',width:5},{title:'进度',width:12},{title:'',width:0}]} rows={3} className="migrate-table"/>
-   :rows&&!list.length?<Empty kind="task" size="sm" title="迁移队列是空的" text="在实例列表中批量选择“迁移”后，实例会出现在这里。"/>
+   :rows&&!list.length?<Empty kind="task" size="sm" title="迁移队列是空的" text="可在实例详情中选择“迁移”，也可在实例列表中批量迁移。"/>
    :rows&&<Table><Table.ScrollContainer><Table.Content aria-label="迁移队列" className="migrate-table"><Table.Header>
     <Table.Column><Checkbox slot={null} className="table-check" aria-label="全选" isSelected={all} isIndeterminate={some} onChange={on=>setSelected(on?new Set(ids):new Set())}><Checkbox.Control><Checkbox.Indicator/></Checkbox.Control></Checkbox></Table.Column>
     <Table.Column isRowHeader>实例</Table.Column><Table.Column>状态</Table.Column><Table.Column>进度</Table.Column><Table.Column><span className="sr-only">操作</span></Table.Column>

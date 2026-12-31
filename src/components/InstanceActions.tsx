@@ -5,10 +5,10 @@ import {api,send,date,type Row} from '../lib/api';
 import {Dialog,ErrorBox,Empty} from './Shared';
 import {FormSkeleton} from './PageSkeleton';
 import {Choice} from './Controls';
-import {Field,Flag,ImagePicker,NumberField,Select,useOptions,SHOW_APP_PRESETS} from './BatchOperation';
+import {Field,Flag,ImagePicker,NumberField,Select,submitOne,useMigration,useOptions,SHOW_APP_PRESETS} from './BatchOperation';
 
 type Tone='normal'|'caution'|'danger';
-/** Instance operations: title, tone and what the platform will do. Each posts to /api/clouds/:id/do/:op. */
+/** Instance operations post to /api/clouds/:id/do/:op, except migration which shares the list's per-instance request. */
 export const instanceOps:Record<string,{title:string;tone:Tone;note:string}>={
  on:{title:'开机',tone:'normal',note:'启动实例。'},
  off:{title:'关机',tone:'caution',note:'向系统发送关机信号，运行中的服务会停止。'},
@@ -24,6 +24,7 @@ export const instanceOps:Record<string,{title:string;tone:Tone;note:string}>={
  reinstall:{title:'重装系统',tone:'caution',note:'系统盘会被重新安装，系统盘上的数据全部丢失。'},
  password:{title:'修改密码',tone:'caution',note:'离线重置会先关机再注入新密码；在线重置需要实例安装 GuestAgent。'},
  config:{title:'修改配置',tone:'caution',note:'修改 vCPU 和内存。实例通常需要重启后才会按新配置运行。'},
+ migrate:{title:'迁移',tone:'caution',note:'迁移可能中断服务，请确认目标节点和迁移方式。'},
  bw:{title:'修改带宽',tone:'normal',note:'新的带宽限制立即生效。'},
  flow_setting:{title:'流量设置',tone:'normal',note:'修改流量限额和统计方式。'},
  reset_traffic:{title:'重置流量',tone:'caution',note:'本周期已用流量清零；因流量超额暂停的实例会自动解除暂停。'},
@@ -81,6 +82,7 @@ export function IpPicker({segments,value,onChange,label}:{segments:Row[];value:n
 }
 export function InstanceAction({cloud,target,traffic,onClose,onDone}:{cloud:Row;target:ActionTarget;traffic?:Row|null;onClose:()=>void;onDone:(message:string)=>void}){
  const {op,row}=target;const spec=instanceOps[op];
+ const migration=useMigration(op==='migrate',cloud);
  const [v,setV]=useState<Row>(()=>{const m=traffic?.meta||{};return {pick_ips:[] as number[],group_ips:[] as number[],...(op==='group_bw'?{}:{}),size:op==='disk_edit'?String(row?.size??''):'',store:'',driver:'',cache:'',io:'',disk_ids:((cloud.disk||[]) as Row[]).map(d=>Number(d.id)),type:'0',temp_pass:'',os:'',password_type:'0',password:'',ssh_key:'',app_preset_id:'',format_data_disk:false,reset_type:false,in_bw:String(op==='group_add'?'':op==='group_bw'?row?.in_bw??'':cloud.default_bw_group?.in_bw??cloud.in_bw??''),out_bw:String(op==='group_add'?'':op==='group_bw'?row?.out_bw??'':cloud.default_bw_group?.out_bw??cloud.out_bw??''),flow_strategy:m.flow_strategy||'cycle',traffic_quota:String(m.traffic_quota??cloud.traffic_quota??''),traffic_type:String(m.traffic_type??3),flow_reset_cycle:m.flow_reset_cycle||'month',flow_reset_cycle_num:String(m.flow_reset_cycle_num??30),reset_flow_day:String(m.reset_flow_day??cloud.reset_flow_day??1),vpc:'',vpc_ips:'',num:op==='ip_num'?String(cloud.ip_num??1):'1',ip_group:'',lock:false,cpu:String(cloud.cpu??''),memory_mb:cloud.memory!=null&&cloud.memory!==''?String(Math.round(Number(cloud.memory)*1024)):''};});
  const set=(k:string)=>(x:unknown)=>setV(prev=>({...prev,[k]:x}));
  const [busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -125,10 +127,23 @@ export function InstanceAction({cloud,target,traffic,onClose,onDone}:{cloud:Row;
    default:return {};
   }
  }
- async function run(){setBusy(true);setError('');try{const r=await api(`/clouds/${cloud.id}/do/${op}`,send('POST',payload()));onDone(r.task?`${spec.title}已提交，任务 #${r.task}`:r.added_ipv6?.length?`已添加 IPv6：${r.added_ipv6.join('、')}`:`${spec.title}已完成`);}catch(e){setError((e as Error).message);}finally{setBusy(false);}}
+ async function run(){
+  setBusy(true);setError('');
+  try{
+   if(op==='migrate'){
+    const result=await submitOne(op,Number(cloud.id),migration.payload);
+    if(!result.ok)throw new Error(result.error||'迁移提交失败');
+    onDone(result.task?`迁移已提交，任务 #${result.task}`:'迁移已提交');
+    return;
+   }
+   const r=await api(`/clouds/${cloud.id}/do/${op}`,send('POST',payload()));
+   onDone(r.task?`${spec.title}已提交，任务 #${r.task}`:r.added_ipv6?.length?`已添加 IPv6：${r.added_ipv6.join('、')}`:`${spec.title}已完成`);
+  }catch(e){setError((e as Error).message);}finally{setBusy(false);}
+ }
  const vpcLookup={options:vpcs.options,error:vpcs.error};
  const subject=op==='group_delete'&&row?'IP 组 #'+row.id+' · '+((row.rows as Row[]|undefined)||[]).map(r=>r.address).join('、'):row&&!['group_bw','group_ip','ip_add','group_add'].includes(op)?(['disk_delete','disk_edit'].includes(op)?(row.name||'#'+row.id)+' · '+row.size+' GB':row.address):null;
  let form:ReactNode=null;
+ if(op==='migrate')form=migration.form;
  if(op==='rescue')form=<><Field label="救援系统类型"><Choice aria-label="救援系统类型" value={v.type} onChange={e=>set('type')(e.target.value)}><option value="0">跟随实例系统</option><option value="2">Linux</option><option value="1">Windows 中文版</option><option value="3">Windows 英文版</option></Choice></Field><PasswordField label="临时密码（可选）" value={v.temp_pass} onChange={set('temp_pass')} hint="留空则使用实例当前密码登录救援系统。"/></>;
  if(op==='reinstall')form=<><ImagePicker value={v.os} onChange={set('os')} lookup={images} emptyText="该节点暂无可用镜像" hint="仅列出实例所在节点上可用的镜像。"/><div className="batch-grid batch-row"><Field label="登录方式"><Choice aria-label="登录方式" value={v.password_type} onChange={e=>set('password_type')(e.target.value)}><option value="0">密码</option><option value="1">SSH 密钥</option></Choice></Field>{v.password_type==='1'?<Select label="SSH 密钥" value={v.ssh_key} onChange={set('ssh_key')} empty="请选择 SSH 密钥" hint="Windows 镜像不支持密钥登录。" lookup={keys}/>:<PasswordField label="新密码（可选）" value={v.password} onChange={set('password')} hint="留空由平台生成，重装后在“实例密码”查看。"/>}</div>{SHOW_APP_PRESETS&&<Select label="应用预设" value={v.app_preset_id} onChange={set('app_preset_id')} empty="不安装" lookup={presets}/>}<Flag checked={v.format_data_disk} onChange={set('format_data_disk')}>同时格式化数据盘</Flag></>;
  if(op==='password')form=<><PasswordField label="新密码" value={v.password} onChange={set('password')}/><Flag checked={v.reset_type} onChange={set('reset_type')}>在线重置（不关机，需 GuestAgent）</Flag></>;
@@ -148,8 +163,9 @@ export function InstanceAction({cloud,target,traffic,onClose,onDone}:{cloud:Row;
  if(op==='disk_compress')form=<Field label="压缩的磁盘" hint="全部勾选时，由平台压缩实例的全部本地和 CEPH 磁盘。"><div className="disk-pick">{((cloud.disk||[]) as Row[]).map(d=>{const id=Number(d.id),on=(v.disk_ids as number[]).includes(id);return <Checkbox key={id} isSelected={on} onChange={x=>set('disk_ids')(x?[...(v.disk_ids as number[]),id]:(v.disk_ids as number[]).filter(n=>n!==id))}><Checkbox.Content><Checkbox.Control><Checkbox.Indicator/></Checkbox.Control><Label>{d.remarks||d.name||'#'+id}<small> · {d.type==='system'||d.dev==='vda'?'系统盘':'数据盘'} · {d.size} GB</small></Label></Checkbox.Content></Checkbox>;})}</div></Field>;
  if(op==='disconnect')form=<Flag checked={v.lock} onChange={set('lock')}>锁定断网（只能手动恢复）</Flag>;
  const Icon=spec.tone==='normal'?CircleAlert:TriangleAlert;
- return <Dialog wide={['reinstall','flow_setting','disk_add','disk_edit','group_ip','ip_add','group_add'].includes(op)} title={spec.title} onClose={()=>{if(!busy)onClose();}} footer={<><Button variant="outline" isDisabled={busy} onPress={onClose}>取消</Button><Button variant={spec.tone==='danger'?'danger':'primary'} isPending={busy} isDisabled={busy||Boolean(missing)} onPress={run}>{busy?'正在提交…':'确认'+spec.title}</Button></>}>
-  <div className="batch-dialog">
+ return <Dialog wide={['reinstall','flow_setting','disk_add','disk_edit','group_ip','ip_add','group_add'].includes(op)} title={spec.title} onClose={()=>{if(!busy)onClose();}} footer={<><Button variant="outline" isDisabled={busy} onPress={onClose}>取消</Button><Button variant={spec.tone==='danger'?'danger':'primary'} isPending={busy} isDisabled={busy||Boolean(missing)||migration.missing} onPress={run}>{busy?'正在提交…':'确认'+spec.title}</Button></>}>
+  <div className={op==='migrate'?'batch-dialog migration-dialog':'batch-dialog'}>
+   {op==='migrate'&&<p className="batch-hint">实例 #{cloud.id}{cloud.hostname&&' · '+cloud.hostname}</p>}
    {subject&&<div className="batch-chips"><span className="batch-chip mono">{subject}</span></div>}
    <div className={'batch-note tone-'+spec.tone}><Icon size={16}/><span>{spec.note}</span></div>
    {form&&<div className="batch-form">{form}</div>}
