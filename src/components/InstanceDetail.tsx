@@ -6,6 +6,7 @@ import {api,send,date,osIconUrl,PAGE_TITLE_EVENT,type Row} from '../lib/api';
 import {Link} from 'react-router-dom';
 import {CountryFlag} from './CountryFlag';
 import {osName} from './CloudCells';
+import {bandwidth} from './NodeTelemetry';
 import {StatusIcon,cloudStatus} from './StatusIcon';
 import {ErrorBox,Loading,Empty,Dialog,type Notify} from './Shared';
 import {LineChart,Legend,clock,dayClock} from './LineChart';
@@ -23,8 +24,6 @@ const bytes=(v:number)=>{const u=['B','KB','MB','GB','TB'];let i=0;while(v>=1024
 const GiB=1073741824;
 /** net_info 的流量（字节）→ 自动单位，如 1.2 GB、356 MB；没有数据时为“—”。 */
 const flowSize=(v:unknown)=>{const n=Number(v);if(v==null||v===''||!Number.isFinite(n))return '—';if(n<=0)return '0';const u=['B','KB','MB','GB','TB'];const i=Math.min(4,Math.floor(Math.log(n)/Math.log(1024)));const x=n/1024**i;return (x<10&&i?x.toFixed(1):Math.round(x))+' '+u[i];};
-/** statistics(net_adapter) reports bytes per second; shown as bits per second like the platform's own chart. */
-const bps=(bytes:number)=>{const b=bytes*8;const u=['bps','Kbps','Mbps','Gbps'];let i=0,v=b;while(v>=1000&&i<u.length-1){v/=1000;i++;}return (v>=100||i===0?Math.round(v):+v.toFixed(2))+' '+u[i];};
 const mb=(v:number)=>v>=1024?+(v/1024).toFixed(2)+' GB':v>=1||v===0?+v.toFixed(2)+' MB':+(v*1024).toFixed(0)+' KB';
 /** flow_data times are "Y-m-d H", "Y-m-d" or "Y-m" depending on the span. */
 const flowTime=(s:unknown,i:number,start:number,step:number)=>{const t=String(s);const fixed=/^\d{4}-\d{2}-\d{2} \d{2}$/.test(t)?t+':00':/^\d{4}-\d{2}$/.test(t)?t+'-01':t;const n=Date.parse(fixed.replace(' ','T'));return Number.isFinite(n)?n:start+i*step;};
@@ -230,7 +229,7 @@ export function InstanceDetail({id,onClose,notify}:{id:string|number;onClose:()=
       const tf=long?dayClock:clock;
       const view=metric==='cpu'?{t:cpu_.times,s:[{name:'CPU 使用率',color:BLUE,values:cpu_.cpu}],f:pctFmt,e:charts.cpu?.error,area:true}
        :metric==='memory'?{t:cpu_.times,s:[{name:'内存使用',color:'#7c3aed',values:cpu_.mem}],f:memFmt,e:charts.cpu?.error,area:true}
-       :metric==='network'?{t:net_.times,s:[{name:'出带宽',color:BLUE,values:net_.out},{name:'进带宽',color:ORANGE,values:net_.in}],f:bps,e:charts.network?.error}
+       :metric==='network'?{t:net_.times,s:[{name:'出带宽',color:BLUE,values:net_.out},{name:'进带宽',color:ORANGE,values:net_.in}],f:bandwidth,e:charts.network?.error}
        :metric==='disk'?{t:disk_.times,s:[{name:'读取',color:BLUE,values:disk_.read},{name:'写入',color:ORANGE,values:disk_.write}],f:bytesRate,e:charts.disk?.error||(!charts.disk?.dev?'实例没有可监控的磁盘':undefined)}
        :{t:flow_.times,s:[{name:'发送',color:BLUE,values:flow_.send},{name:'接收',color:ORANGE,values:flow_.recv}],f:mb,e:charts.flow?.error};
       return view.t.length>1?<><LineChart label={metrics.find(m=>m[0]===metric)![1]+'监控'} times={view.t} timeFormat={tf} series={view.s} format={view.f} area={view.area} height={240}/><Legend series={view.s}/></>:<Empty kind="chart" title="暂无监控数据" text={view.e||'所选时间段内平台没有返回监控数据，可切换时间范围。'}/>;
